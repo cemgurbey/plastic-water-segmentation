@@ -51,3 +51,31 @@ def test_close_to_region_merges_fragments():
 
 def test_expand_box_clips_to_image():
     assert expand_box((0, 0, 10, 10), 5, 12, 12) == (0, 0, 12, 12)
+
+
+def test_sam_receives_bgr_and_is_cached_per_checkpoint(monkeypatch):
+    import sys
+    import types
+
+    import plastic_water_seg.data.masks as masks_mod
+
+    seen, loaded = [], []
+
+    class FakeSAM:
+        def __init__(self, name):
+            loaded.append(name)
+
+        def __call__(self, image, bboxes, verbose):
+            seen.append(image)
+            return [types.SimpleNamespace(masks=None)]
+
+    monkeypatch.setitem(sys.modules, "ultralytics", types.SimpleNamespace(SAM=FakeSAM))
+    monkeypatch.setattr(masks_mod, "_sam_models", {})
+    rgb = np.zeros((8, 8, 3), dtype=np.uint8)
+    rgb[..., 0] = 255  # pure red
+    masks_mod.refine_masks_with_sam(rgb, [(0, 0, 4, 4)], "a.pt")
+    masks_mod.refine_masks_with_sam(rgb, [(0, 0, 4, 4)], "a.pt")
+    masks_mod.refine_masks_with_sam(rgb, [(0, 0, 4, 4)], "b.pt")
+    assert loaded == ["a.pt", "b.pt"]
+    assert (seen[0][..., 2] == 255).all() and (seen[0][..., 0] == 0).all()  # BGR
+    assert masks_mod.refine_masks_with_sam(rgb, []) == []

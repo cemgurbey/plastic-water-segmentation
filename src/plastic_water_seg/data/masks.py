@@ -9,7 +9,7 @@ import numpy as np
 
 log = logging.getLogger(__name__)
 
-_sam_model = None
+_sam_models: dict[str, object] = {}  # one loaded SAM per checkpoint name
 
 
 def mask_to_polygon(
@@ -40,6 +40,11 @@ def polygon_to_yolo_line(class_id: int, polygon_px: np.ndarray, img_w: int, img_
     return f"{class_id} {coords}"
 
 
+def to_bgr(image_rgb: np.ndarray) -> np.ndarray:
+    """RGB -> BGR copy, the channel order Ultralytics expects for numpy input."""
+    return np.ascontiguousarray(np.asarray(image_rgb)[..., ::-1])
+
+
 def bbox_of_mask(mask: np.ndarray) -> tuple[int, int, int, int] | None:
     """Tight (x1, y1, x2, y2) bounding box of a binary mask, or None if empty."""
     ys, xs = np.nonzero(np.asarray(mask) > 0)
@@ -58,17 +63,21 @@ def refine_masks_with_sam(
     Returns a list of boolean masks, or None when SAM is unavailable / fails
     (callers should fall back to the coarse masks).
     """
-    global _sam_model
+    if not bboxes:
+        return []
     try:
         from ultralytics import SAM
     except ImportError:
         log.warning("ultralytics SAM not available; skipping SAM refinement")
         return None
     try:
-        if _sam_model is None:
+        sam = _sam_models.get(model_name)
+        if sam is None:
             log.info("Loading SAM 2 model (%s) — first run downloads weights", model_name)
-            _sam_model = SAM(model_name)
-        results = _sam_model(image_rgb, bboxes=[list(b) for b in bboxes], verbose=False)
+            sam = _sam_models[model_name] = SAM(model_name)
+        # Ultralytics treats numpy input as OpenCV-style BGR; an RGB array
+        # would reach the model with red and blue swapped.
+        results = sam(to_bgr(image_rgb), bboxes=[list(b) for b in bboxes], verbose=False)
         masks = results[0].masks
         if masks is None:
             return None
