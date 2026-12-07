@@ -3,8 +3,9 @@
 The state-of-the-art path is :class:`DiffusionInpainter`, which uses a
 Stable Diffusion inpainting model to hallucinate photorealistic debris
 directly into the scene. Each object is generated on a square crop around
-its region and pasted back, so nothing outside the region changes. :class:`ProceduralPainter` is a lightweight,
-dependency-free fallback that draws stylized debris with PIL.
+its region and pasted back, so nothing outside the region changes.
+:class:`ProceduralPainter` is a lightweight, dependency-free fallback that
+draws stylized debris with PIL.
 """
 
 from __future__ import annotations
@@ -44,15 +45,17 @@ class DiffusionInpainter(DebrisPainter):
 
     def __init__(
         self,
-        model_id: str = "runwayml/stable-diffusion-inpainting",
+        model_id: str = "stable-diffusion-v1-5/stable-diffusion-inpainting",
         device: str = "auto",
         num_inference_steps: int = 30,
         guidance_scale: float = 7.5,
         strength: float = 0.99,
         resolution: int = 512,
         context: float = 2.5,
+        revision: str | None = None,
     ) -> None:
         self.model_id = model_id
+        self.revision = revision
         self.resolution = resolution
         self.context = context
         self.num_inference_steps = num_inference_steps
@@ -75,15 +78,23 @@ class DiffusionInpainter(DebrisPainter):
         from diffusers import StableDiffusionInpaintPipeline
 
         dtype = torch.float16 if self.device == "cuda" else torch.float32
-        log.info("Loading inpainting model %s on %s", self.model_id, self.device)
-        # NOTE: runwayml/stable-diffusion-inpainting ships only fp16
-        # safetensors weights (no plain .safetensors files), so loading
-        # with use_safetensors=True and no variant raises
-        # "Could not find the necessary `safetensors` weights". variant="fp16"
-        # matches the float16 dtype used on CUDA; on CPU the weights are
-        # cast to float32 on load.
+        log.info(
+            "Loading inpainting model %s (revision %s) on %s",
+            self.model_id,
+            self.revision or "latest",
+            self.device,
+        )
+        # NOTE: the SD 1.5 inpainting repos ship only fp16 safetensors
+        # weights (no plain .safetensors files), so loading with
+        # use_safetensors=True and no variant raises "Could not find the
+        # necessary `safetensors` weights". variant="fp16" matches the float16
+        # dtype used on CUDA; on CPU the weights are cast to float32 on load.
         pipe = StableDiffusionInpaintPipeline.from_pretrained(
-            self.model_id, torch_dtype=dtype, use_safetensors=True, variant="fp16"
+            self.model_id,
+            revision=self.revision,
+            torch_dtype=dtype,
+            use_safetensors=True,
+            variant="fp16",
         )
         if self.device == "cuda":
             # Keeps VRAM usage low enough for Colab T4 GPUs.
@@ -119,6 +130,10 @@ class DiffusionInpainter(DebrisPainter):
         generated = self._generate(
             crop_img, soft_mask, prompt, category.negative_prompt, rng.randrange(2**31)
         )
+        if generated is None:
+            # No usable output: leave the region untouched so the synthesizer's
+            # change check rejects the object instead of labelling a blank patch.
+            return background
         return paste_into_region(background, generated, region_mask, box)
 
     def _generate(
@@ -128,8 +143,13 @@ class DiffusionInpainter(DebrisPainter):
         prompt: str,
         negative_prompt: str,
         seed: int,
-    ) -> Image.Image:
-        """Run the diffusion pipeline on one square crop (``resolution`` px)."""
+    ) -> Image.Image | None:
+        """Run the diffusion pipeline on one square crop (``resolution`` px).
+
+        Returns None when the pipeline's safety checker blanked the output: the
+        checker replaces a flagged image with solid black, which would otherwise
+        be pasted into the region and labelled as plastic.
+        """
         self._load()
         import torch
 
@@ -146,6 +166,10 @@ class DiffusionInpainter(DebrisPainter):
             strength=self.strength,
             generator=generator,
         )
+        flagged = getattr(result, "nsfw_content_detected", None)
+        if flagged and flagged[0]:
+            log.debug("Safety checker blanked the inpaint for %r; skipping object", prompt)
+            return None
         return result.images[0].convert("RGB")
 
 

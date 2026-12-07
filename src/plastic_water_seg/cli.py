@@ -45,6 +45,17 @@ def synthesize() -> None:
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--no-sam", action="store_true", help="skip SAM 2 mask refinement")
     ap.add_argument("--clip-verify", action="store_true", help="drop objects CLIP rejects")
+    ap.add_argument(
+        "--diffusion-model",
+        default=defaults.diffusion_model,
+        help="Hugging Face repo id of an SD inpainting model",
+    )
+    ap.add_argument(
+        "--diffusion-revision",
+        default=defaults.diffusion_revision,
+        help="pin the diffusion model to a commit hash (recommended)",
+    )
+    ap.add_argument("--device", default=defaults.device, help='"auto", "cuda" or "cpu"')
     args = ap.parse_args()
 
     bg = Path(args.backgrounds)
@@ -61,10 +72,15 @@ def synthesize() -> None:
         seed=args.seed,
         sam_refine=not args.no_sam,
         clip_verify=args.clip_verify,
+        diffusion_model=args.diffusion_model,
+        diffusion_revision=args.diffusion_revision,
+        device=args.device,
     )
     painter = (
         DiffusionInpainter(
             model_id=cfg.diffusion_model,
+            revision=cfg.diffusion_revision,
+            device=cfg.device,
             num_inference_steps=cfg.num_inference_steps,
             guidance_scale=cfg.guidance_scale,
             strength=cfg.strength,

@@ -52,3 +52,40 @@ def test_diffusion_inpainter_crop_and_paste():
     out = np.array(painter.paint(bg, _region(), CATEGORIES[0], random.Random(0)))
     assert (out[130, 115] > 200).all()  # region centre painted
     assert (out[10, 10] == (20, 80, 120)).all()  # elsewhere untouched
+
+
+class BlankedInpainter(DiffusionInpainter):
+    """Simulates the pipeline's safety checker blanking the output."""
+
+    def _generate(self, image, mask, prompt, negative_prompt, seed):
+        return None
+
+
+def test_blanked_inpaint_leaves_background_unchanged():
+    painter = BlankedInpainter(device="cpu", resolution=128)
+    bg = Image.new("RGB", (256, 256), (20, 80, 120))
+    out = painter.paint(bg, _region(), CATEGORIES[0], random.Random(0))
+    assert np.array_equal(np.array(out), np.array(bg))
+
+
+class _FakePipeOutput:
+    def __init__(self, image, flagged):
+        self.images = [image]
+        self.nsfw_content_detected = [flagged]
+
+
+def test_generate_returns_none_for_flagged_output(monkeypatch):
+    import sys
+    import types
+
+    # _generate imports torch only for the seeded generator; stub it.
+    fake_torch = types.SimpleNamespace(
+        Generator=lambda device: types.SimpleNamespace(manual_seed=lambda s: None)
+    )
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    painter = DiffusionInpainter(device="cpu", resolution=64)
+    black = Image.new("RGB", (64, 64), (0, 0, 0))
+    painter._pipe = lambda **kw: _FakePipeOutput(black, flagged=True)
+    assert painter._generate(black, black.convert("L"), "p", "n", 0) is None
+    painter._pipe = lambda **kw: _FakePipeOutput(black, flagged=False)
+    assert painter._generate(black, black.convert("L"), "p", "n", 0) is not None

@@ -84,7 +84,13 @@ class SynthConfig:
     train_count: int = 200
     val_count: int = 40
     # Diffusion inpainting settings (used by DiffusionInpainter).
-    diffusion_model: str = "runwayml/stable-diffusion-inpainting"
+    # RunwayML deleted its Hugging Face repos in 2024; the ``runwayml/...`` name
+    # is now a third-party mirror that states it is not affiliated with RunwayML.
+    # ``stable-diffusion-v1-5/...`` is the maintained mirror the diffusers docs
+    # point to. Pin ``diffusion_revision`` to a commit hash for reproducible,
+    # tamper-evident downloads.
+    diffusion_model: str = "stable-diffusion-v1-5/stable-diffusion-inpainting"
+    diffusion_revision: str | None = None
     num_inference_steps: int = 30
     guidance_scale: float = 7.5
     strength: float = 0.99
