@@ -1,5 +1,13 @@
 # Results — first evaluation on the 40 real test photos
 
+> **Colour-order caveat (fixed in v2.1.0).** Until v2.1.0, `predict()` passed
+> RGB arrays to Ultralytics, which treats numpy input as BGR, so the model saw
+> red/blue-swapped photos while it had trained on correctly coloured ones.
+> Every number here that was computed through `predict()` / `evaluate_dir`
+> (the repo-model detections, contamination values and ground-truth P/R/F1)
+> is affected. Re-run `pws-eval` (or notebook §8) with the same checkpoints
+> to refresh them.
+
 Run locally on CPU, 2026-11-16. These are honest first numbers from the
 smallest, cheapest version of the pipeline — not the production recipe.
 

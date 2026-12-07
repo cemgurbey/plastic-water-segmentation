@@ -92,7 +92,9 @@ Then either use the notebook or the CLI:
 
 ```bash
 # 1. Synthesize a dataset (diffusion inpainting; needs a GPU and REAL water
-#    photos in data/backgrounds/ — not the test images)
+#    photos in data/backgrounds/ — not the test images; it stops with an
+#    error if that folder is missing or empty)
+#    (add --diffusion-revision with a commit hash to pin the SD weights)
 pws-synthesize --backgrounds data/backgrounds --output dataset \
     --method diffusion --train-count 500 --val-count 100 --clip-verify
 
@@ -103,8 +105,11 @@ pws-synthesize --method procedural --train-count 60 --val-count 15 --demo-backgr
 #    (real test photos: median object ~0.2% of the frame)
 pws-preview --images dataset/images/train --out dataset/preview.jpg
 
-# 3. Train (imgsz 1024: most real plastic is tiny in the frame)
+# 3. Train (imgsz 1024: most real plastic is tiny in the frame; the device
+#    is auto-detected, override with --device cpu / 0 / 0,1)
 pws-train --data dataset/dataset.yaml --model yolo11m-seg.pt --epochs 100 --imgsz 1024
+#    YOLO26 checkpoints also work (--model yolo26m-seg.pt); its small-object
+#    label assignment is worth a try here, but compare on the dev split.
 
 # 4. Evaluate on the real photos (dev split; P/R/F1, class-agnostic, mAP)
 pws-eval --weights runs/segment/logs/yolo11m-seg/weights/best.pt --split dev
@@ -114,6 +119,9 @@ pws-infer --weights runs/segment/logs/yolo11m-seg/weights/best.pt --image test_i
 ```
 
 Run the tests with `pip install -e ".[dev]" && pytest` (no GPU needed).
+With torch, ultralytics, diffusers and transformers installed, `pytest -m
+integration` also runs the real libraries on tiny random-weight models
+(nothing is downloaded).
 
 ## How synthesis keeps labels honest
 
@@ -134,6 +142,14 @@ which means the labels did not match the images. The synthesizer now:
 - **Labels debris as one region**, the same convention as the test labels.
 - Writes `dataset/synth_stats.json` (keep rate, rejects, object sizes) and warns
   when every background is a procedural demo texture.
+- **Skips safety-checker blanks.** When the diffusion pipeline's safety checker
+  flags an output it returns a black image; that object is now rejected
+  instead of being labelled as plastic.
+
+The inpainting weights come from `stable-diffusion-v1-5/stable-diffusion-inpainting`.
+The old `runwayml/...` id is no longer RunwayML's (its model card says the
+mirror is unaffiliated), so it is not used. Set `SynthConfig.diffusion_revision`
+or `--diffusion-revision` to a commit hash to pin exactly what you download.
 
 ## Real training data
 
@@ -184,6 +200,13 @@ score, per-image counts and threshold-free mAP50 / mAP50-95. Two photos
 (05 and 40) hold 56% of all ground-truth bottles, so it also reports
 per-image macro recall, where every photo weighs the same.
 
+> **Re-run these numbers (v2.1.0).** Until v2.1.0, `predict()` handed
+> Ultralytics an RGB array, which it reads as BGR, so every P/R/F1 and
+> contamination figure computed through it (`pws-eval`, `pws-infer`,
+> notebook §7–8) came from red/blue-swapped photos. Training images were
+> loaded correctly, and `mAP` from `model.val()` was not affected. Re-run
+> `pws-eval` with the same weights before drawing conclusions from them.
+
 Latest results live in `results/` — one visualization per image plus
 `summary.csv` (detections per class and contamination index), for both the
 repo-trained model (`results/repo_model/`) and a COCO-pretrained
@@ -204,12 +227,15 @@ pollution density over time or across river sectors.
 
 ## Requirements
 
-- Python 3.10+
+- Python 3.11+ (3.10 is end-of-life and current numpy/torch/transformers no longer
+  support it)
 - GPU strongly recommended for diffusion synthesis and training (Colab T4 works);
   the procedural painter and CPU inference run anywhere.
-- Key dependencies: `torch`, `ultralytics`, `diffusers`, `transformers`, `accelerate`,
-  `opencv-python`, `pillow`, `numpy`, `matplotlib`, `pyyaml`, `tqdm`, `rich`.
+- Key dependencies: `torch` ≥ 2.6, `ultralytics` ≥ 8.4, `diffusers` ≥ 0.37,
+  `transformers` ≥ 5.3, `accelerate`, `opencv-python`, `pillow`, `numpy`,
+  `matplotlib`, `pyyaml`, `tqdm`. Several lower bounds are set by security
+  fixes; see the comments in `pyproject.toml`.
 
 ## License
 
-MIT
+MIT — see [`LICENSE`](LICENSE).

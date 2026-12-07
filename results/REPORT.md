@@ -1,5 +1,13 @@
 # First real-photo evaluation: findings vs previous results
 
+> **Update (v2.1.0):** the real-photo P/R/F1 and contamination numbers in
+> this report were computed with red/blue-swapped input (`predict()` passed
+> RGB arrays to Ultralytics, which reads numpy input as BGR). The synthetic
+> validation mAP figures were not affected. Conclusions about colour-dependent
+> failures (algae and vegetation called "bag", missed transparent bottles)
+> should be re-checked after re-running the evaluation. See
+> `results/README.md`.
+
 **Repo:** `cemgurbey/plastic-water-segmentation` · **Date:** 2026-11-16
 **Test set:** 40 copyright-free photos in `test_images/` (10 Openverse, 30 Wikimedia
 Commons; CC0 / CC BY / CC BY-SA / public domain — attribution in
