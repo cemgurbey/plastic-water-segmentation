@@ -1,40 +1,59 @@
 [build-system]
-requires = ["hatchling"]
+# >=1.27 for PEP 639 license metadata (license = "MIT" + license-files).
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
 name = "plastic-water-seg"
-version = "2.0.0"
+dynamic = ["version"]  # single source: __version__ in src/plastic_water_seg/__init__.py
 description = "Detect plastic residue on water bodies: diffusion-synthesized training data, SAM 2 masks, YOLO segmentation"
 readme = "README.md"
-requires-python = ">=3.10"
-license = { text = "MIT" }
+# 3.10 reached end of life in October 2026, and current numpy, torch,
+# transformers, diffusers and Pillow releases no longer ship 3.10 wheels.
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Firat Cem Gurbey" }]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Image Recognition",
+]
+# Lower bounds are the oldest versions this code is tested against, raised
+# where an older release has a known vulnerability on a path this project
+# uses (loading checkpoints and configs downloaded from the Hub, decoding
+# images). Keep requirements.txt in sync (tests/test_packaging.py checks it).
 dependencies = [
-    "torch>=2.2.0",
-    "ultralytics>=8.3.0",
-    "diffusers>=0.30.0",
-    "transformers>=4.40.0",
-    "accelerate>=0.30.0",
-    "safetensors>=0.4.0",
-    "opencv-python>=4.9.0",
-    "pillow>=10.0.0",
+    "torch>=2.6.0",          # CVE-2025-32434: torch.load(weights_only=True) RCE before 2.6
+    "ultralytics>=8.4.0",    # YOLO26 checkpoints; well past the compromised 8.3.41-8.3.46 builds
+    "diffusers>=0.37.0",     # first release after transformers 5.0
+    "transformers>=5.3.0",   # CVE-2026-4372: config.json -> RCE in from_pretrained before 5.3.0
+    "accelerate>=1.0.0",     # enable_model_cpu_offload
+    "safetensors>=0.4.3",
+    "opencv-python>=4.10.0", # first OpenCV wheels built for NumPy 2
+    "pillow>=12.3.0",        # image-decoder CVE fixes in 12.1.1 and 12.3.0
     "numpy>=1.26.0",
-    "matplotlib>=3.8.0",
-    "pyyaml>=6.0",
-    "tqdm>=4.66.0",
-    "rich>=13.0",
+    "matplotlib>=3.9.0",     # first release built for NumPy 2
+    "pyyaml>=6.0.1",
+    "tqdm>=4.66.3",          # CVE-2024-34062
 ]
 
 [project.optional-dependencies]
 notebook = [
-    "jupyter>=1.0",
-    "ipykernel>=6.0",
+    "jupyter>=1.1",
+    "ipykernel>=6.29",
 ]
 dev = [
-    "ruff>=0.4.0",
-    "pytest>=8.0",
+    "ruff>=0.17",
+    "pytest>=8.3",
 ]
+
+[project.urls]
+Homepage = "https://github.com/cemgurbey/plastic-water-segmentation"
+Issues = "https://github.com/cemgurbey/plastic-water-segmentation/issues"
 
 [project.scripts]
 pws-synthesize = "plastic_water_seg.cli:synthesize"
@@ -44,19 +63,23 @@ pws-train = "plastic_water_seg.cli:train"
 pws-infer = "plastic_water_seg.cli:infer"
 pws-eval = "plastic_water_seg.cli:evaluate"
 
+[tool.hatch.version]
+path = "src/plastic_water_seg/__init__.py"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/plastic_water_seg"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+addopts = "-ra"
 markers = [
-    "integration: needs torch + ultralytics installed (skipped otherwise); no downloads",
+    "integration: needs torch + ultralytics / diffusers + transformers (skipped otherwise); no downloads",
 ]
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]

@@ -1,19 +1,20 @@
-# Modern Python stack (PyTorch + Ultralytics + Diffusers). Install with:
+# Mirrors [project.dependencies] + the "notebook" extra in pyproject.toml,
+# which is the source of truth (tests/test_packaging.py keeps them in sync).
+# Install with:
 #   pip install -e ".[notebook]"
 # or on Colab:
 #   pip install -r requirements.txt
-torch>=2.2.0
-ultralytics>=8.3.0
-diffusers>=0.30.0
-transformers>=4.40.0
-accelerate>=0.30.0
-safetensors>=0.4.0
-opencv-python>=4.9.0
-pillow>=10.0.0
+torch>=2.6.0
+ultralytics>=8.4.0
+diffusers>=0.37.0
+transformers>=5.3.0
+accelerate>=1.0.0
+safetensors>=0.4.3
+opencv-python>=4.10.0
+pillow>=12.3.0
 numpy>=1.26.0
-matplotlib>=3.8.0
-pyyaml>=6.0
-tqdm>=4.66.0
-rich>=13.0
-jupyter>=1.0
-ipykernel>=6.0
+matplotlib>=3.9.0
+pyyaml>=6.0.1
+tqdm>=4.66.3
+jupyter>=1.1
+ipykernel>=6.29
