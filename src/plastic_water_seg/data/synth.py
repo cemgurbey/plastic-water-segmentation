@@ -25,7 +25,9 @@ import random
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+import cv2
 import numpy as np
+import yaml
 from PIL import Image, ImageDraw
 from tqdm import tqdm
 
@@ -88,6 +90,14 @@ class DatasetSynthesizer:
         self.backgrounds_dir = Path(backgrounds_dir)
         self.output_dir = Path(output_dir)
         self.painter = painter
+        # Class ids are positions in CATEGORY_NAMES (the dataset.yaml and the
+        # evaluation use the same ids), so a custom category list may only
+        # reuse those names — fail here rather than mid-run.
+        unknown = [c.name for c in categories if c.name not in CATEGORY_NAMES]
+        if not categories or unknown:
+            raise ValueError(
+                f"categories must be a non-empty subset of {CATEGORY_NAMES}; got unknown {unknown}"
+            )
         self.categories = categories
         self.verifier = verifier
         if verifier is None and self.config.clip_verify:
@@ -214,7 +224,9 @@ class DatasetSynthesizer:
             # part of this object.
             clip_box = expand_box((rbox[0], rbox[1], rbox[2] + 1, rbox[3] + 1), 3, w, h)
             changed = changed_mask(before, after, clip_box, cfg.change_threshold)
-            if changed.sum() < cfg.min_changed_fraction * region_np.sum():
+            # `not changed.any()` also covers min_changed_fraction == 0, where
+            # an empty mask would otherwise crash the bbox code below.
+            if not changed.any() or changed.sum() < cfg.min_changed_fraction * region_np.sum():
                 self.stats.rejected_no_change += 1
                 continue  # painter left the region (nearly) as it was: no label
             if self.verifier is not None:
@@ -241,7 +253,10 @@ class DatasetSynthesizer:
                 labels.append(polygon_to_yolo_line(class_id, polygon, w, h))
                 self.stats.objects_kept += 1
                 self.stats.per_class[CATEGORY_NAMES[class_id]] += 1
-                self.stats.coverage_pct.append(100.0 * mask.sum() / (w * h))
+                # Size of what is actually written (the polygon), so the stats
+                # are comparable with pws-preview / label_size_stats.
+                area = cv2.contourArea(polygon.astype(np.float32).reshape(-1, 1, 2))
+                self.stats.coverage_pct.append(100.0 * area / (w * h))
         return canvas, labels
 
     def _final_masks(
@@ -297,18 +312,26 @@ class DatasetSynthesizer:
             cfg.val_count,
             *cfg.image_size,
         )
+        self.output_dir.mkdir(parents=True, exist_ok=True)
         self._write_split("train", cfg.train_count, seed_offset=0)
+        # Image i of a split is seeded with seed + offset + i. The val offset
+        # must clear the whole train range, or with train_count > 10_000 val
+        # images would be exact copies of train images (same RNG stream).
+        val_offset = max(10_000, cfg.train_count)
         if cfg.val_count > 0:
-            self._write_split("val", cfg.val_count, seed_offset=10_000)
+            self._write_split("val", cfg.val_count, seed_offset=val_offset)
+        else:
+            log.warning("val_count=0: dataset.yaml points val at the train images.")
 
         yaml_path = self.output_dir / "dataset.yaml"
-        names_block = "\n".join(f"  {i}: {name}" for i, name in enumerate(CATEGORY_NAMES))
-        yaml_path.write_text(
-            f"path: {self.output_dir.resolve()}\n"
-            f"train: images/train\n"
-            f"val: images/val\n\n"
-            f"names:\n{names_block}\n"
-        )
+        manifest = {
+            "path": str(self.output_dir.resolve()),
+            "train": "images/train",
+            "val": "images/val" if cfg.val_count > 0 else "images/train",
+            "names": dict(enumerate(CATEGORY_NAMES)),
+        }
+        # safe_dump quotes paths that contain YAML syntax (": ", " #", ...).
+        yaml_path.write_text(yaml.safe_dump(manifest, sort_keys=False))
         summary = self.stats.summary()
         (self.output_dir / "synth_stats.json").write_text(json.dumps(summary, indent=2))
         log.info(

@@ -93,3 +93,51 @@ def test_verifier_rejection_reverts_the_paint(tmp_path, water_backgrounds):
     expected_bg = synth._prepare_background(bg_rng.choice(synth.backgrounds), bg_rng)
     assert labels == []
     assert np.array_equal(np.array(image), np.array(expected_bg))
+
+
+def test_val_seeds_never_reuse_train_seeds(tmp_path, water_backgrounds):
+    synth = DatasetSynthesizer(
+        water_backgrounds,
+        tmp_path / "ds",
+        ProceduralPainter(),
+        _cfg(train_count=12_000, val_count=5),
+    )
+    calls = []
+    synth._write_split = lambda split, count, seed_offset: calls.append((split, count, seed_offset))
+    synth.run()
+    (_, n_train, train_off), (_, _, val_off) = calls
+    assert val_off >= train_off + n_train  # no image index maps to the same RNG seed
+
+
+def test_dataset_yaml_is_valid_yaml(tmp_path, water_backgrounds):
+    import yaml
+
+    out = tmp_path / "out: #1"  # YAML-hostile characters in the path
+    synth = DatasetSynthesizer(water_backgrounds, out, ProceduralPainter(), _cfg(val_count=0))
+    manifest = yaml.safe_load(synth.run().read_text())
+    assert manifest["path"] == str(out.resolve())
+    assert manifest["val"] == "images/train"  # no val split: fall back to train
+    assert manifest["names"] == {0: "plastic_bottle", 1: "plastic_bag", 2: "plastic_debris"}
+
+
+def test_unknown_category_is_rejected(water_backgrounds, tmp_path):
+    import pytest
+
+    from plastic_water_seg.config import Category
+
+    with pytest.raises(ValueError, match="plastic_cup"):
+        DatasetSynthesizer(
+            water_backgrounds,
+            tmp_path / "ds",
+            ProceduralPainter(),
+            _cfg(),
+            categories=(Category("plastic_cup", ("a cup",)),),
+        )
+
+
+def test_zero_change_fraction_does_not_crash(tmp_path, water_backgrounds):
+    synth = DatasetSynthesizer(
+        water_backgrounds, tmp_path / "ds", NoOpPainter(), _cfg(min_changed_fraction=0.0)
+    )
+    synth.run()
+    assert _read(tmp_path / "ds" / "labels" / "train") == []
