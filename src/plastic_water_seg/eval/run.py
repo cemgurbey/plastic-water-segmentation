@@ -21,6 +21,8 @@ import logging
 import shutil
 from pathlib import Path
 
+import yaml
+
 from plastic_water_seg.config import CATEGORY_NAMES
 from plastic_water_seg.eval.inference import contamination_index, load_model, predict, visualize
 from plastic_water_seg.eval.metrics import (
@@ -37,8 +39,15 @@ from plastic_water_seg.eval.metrics import (
 log = logging.getLogger(__name__)
 
 
+_IMG_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+
+
+def _list_images(images_dir: Path) -> list[Path]:
+    return sorted(p for p in images_dir.iterdir() if p.suffix.lower() in _IMG_EXTS)
+
+
 def _select_images(images_dir: Path, splits_csv: Path | None, split: str | None) -> list[Path]:
-    images = sorted(images_dir.glob("*.jpg"))
+    images = _list_images(images_dir)
     if split in (None, "all"):
         return images
     splits = load_splits(splits_csv) if splits_csv else {}
@@ -80,6 +89,7 @@ def evaluate_dir(
     imgsz: int = 1024,
     iou_threshold: float = 0.5,
     save_vis: bool = True,
+    device: str | None = None,
 ) -> dict[str, float]:
     """Run ``weights`` on the real photos and write every metric file.
 
@@ -92,22 +102,19 @@ def evaluate_dir(
     splits_csv = Path(splits_csv) if splits_csv else images_dir / "SPLITS.csv"
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    model = load_model(str(weights)) if isinstance(weights, str | Path) else weights
+    model = load_model(weights) if isinstance(weights, str | Path) else weights
 
     images = _select_images(images_dir, splits_csv, split)
     summary_rows, per_class, agnostic, per_image_rows = [], [], [], []
     for img_path in images:
-        result = predict(model, img_path, conf=conf, imgsz=imgsz)
+        result = predict(model, img_path, conf=conf, imgsz=imgsz, device=device)
         ratio = contamination_index(result)
         counts = {n: int((result.class_ids == i).sum()) for i, n in enumerate(CATEGORY_NAMES)}
         summary_rows.append(
             {"image": img_path.name, **counts, "contamination_pct": round(ratio, 2)}
         )
         if save_vis:
-            import matplotlib.pyplot as plt
-
-            visualize(result, save_path=out_dir / f"{img_path.stem}_pred.jpg")
-            plt.close("all")
+            visualize(result, save_path=out_dir / f"{img_path.stem}_pred.jpg", show=False)
         label_path = labels_dir / f"{img_path.stem}.txt"
         if label_path.exists():
             gt = load_yolo_labels(label_path, result.image.shape[:2])
@@ -172,7 +179,7 @@ def make_yolo_eval_dataset(
     labels_dir = Path(labels_dir) if labels_dir else images_dir / "labels"
     splits = load_splits(splits_csv or images_dir / "SPLITS.csv")
     out_dir = Path(out_dir)
-    for img in sorted(images_dir.glob("*.jpg")):
+    for img in _list_images(images_dir):
         split = splits.get(img.name, "test")
         (out_dir / "images" / split).mkdir(parents=True, exist_ok=True)
         (out_dir / "labels" / split).mkdir(parents=True, exist_ok=True)
@@ -183,25 +190,38 @@ def make_yolo_eval_dataset(
             shutil.copy2(lbl, dst)
         else:
             dst.write_text("")
-    names_block = "\n".join(f"  {i}: {n}" for i, n in enumerate(CATEGORY_NAMES))
     yaml_path = out_dir / "eval.yaml"
-    yaml_path.write_text(
-        f"path: {out_dir.resolve()}\ntrain: images/dev\nval: images/dev\ntest: images/test\n\n"
-        f"names:\n{names_block}\n"
-    )
+    manifest = {
+        "path": str(out_dir.resolve()),
+        "train": "images/dev",
+        "val": "images/dev",
+        "test": "images/test",
+        "names": dict(enumerate(CATEGORY_NAMES)),
+    }
+    yaml_path.write_text(yaml.safe_dump(manifest, sort_keys=False))
     return yaml_path
 
 
 def map_eval(
-    weights: str | Path, eval_yaml: str | Path, split: str = "val", imgsz: int = 1024
+    weights: str | Path,
+    eval_yaml: str | Path,
+    split: str = "val",
+    imgsz: int = 1024,
+    device: str | None = None,
 ) -> dict[str, float]:
     """Threshold-free mAP50 / mAP50-95 (box and mask) via ``model.val()``.
 
     ``split="val"`` scores the dev photos, ``split="test"`` the held-out ones.
     """
-    model = load_model(str(weights))
+    model = load_model(weights)
     m = model.val(
-        data=str(eval_yaml), split=split, imgsz=imgsz, conf=0.001, plots=False, verbose=False
+        data=str(eval_yaml),
+        split=split,
+        imgsz=imgsz,
+        conf=0.001,
+        plots=False,
+        verbose=False,
+        device=device,
     )
     out = {
         "box_map50": round(float(m.box.map50), 4),

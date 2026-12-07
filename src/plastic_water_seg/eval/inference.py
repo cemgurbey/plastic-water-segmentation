@@ -24,12 +24,23 @@ class InferenceResult:
     scores: np.ndarray
 
 
-@lru_cache(maxsize=4)
 def load_model(weights: str | Path):
-    """Load a YOLO checkpoint once and reuse it (predict() is called per image)."""
+    """Load a YOLO checkpoint once and reuse it (predict() is called per image).
+
+    The cache key includes the file's modification time, so retraining into
+    the same ``best.pt`` (``exist_ok=True``) loads the new weights instead of
+    silently re-evaluating the old model in a long-lived notebook session.
+    """
+    path = Path(weights)
+    mtime = path.stat().st_mtime_ns if path.is_file() else None
+    return _load_model_cached(str(weights), mtime)
+
+
+@lru_cache(maxsize=4)
+def _load_model_cached(weights: str, mtime: int | None):
     from ultralytics import YOLO
 
-    return YOLO(str(weights))
+    return YOLO(weights)
 
 
 def predict(
@@ -48,9 +59,14 @@ def predict(
     """
     import cv2
 
-    model = load_model(str(weights)) if isinstance(weights, str | Path) else weights
-    image = np.array(Image.open(image_path).convert("RGB"))
-    res = model.predict(image, conf=conf, imgsz=imgsz, device=device, verbose=False)[0]
+    model = load_model(weights) if isinstance(weights, str | Path) else weights
+    with Image.open(image_path) as im:
+        image = np.array(im.convert("RGB"))
+    # Ultralytics reads numpy input as OpenCV-style BGR (it flips to RGB
+    # itself, as it does for training images loaded with cv2.imread). Passing
+    # the RGB array fed the model red/blue-swapped photos at evaluation time.
+    bgr = np.ascontiguousarray(image[..., ::-1])
+    res = model.predict(bgr, conf=conf, imgsz=imgsz, device=device, verbose=False)[0]
 
     n = 0 if res.boxes is None else len(res.boxes)
     boxes = res.boxes.xyxy.cpu().numpy() if n else np.zeros((0, 4))
@@ -85,8 +101,14 @@ def contamination_index(result: InferenceResult) -> float:
     return float(plastic_pixels / (h * w) * 100.0)
 
 
-def visualize(result: InferenceResult, save_path: str | Path | None = None) -> None:
-    """Plot detections with masks, boxes, labels and the contamination index."""
+def visualize(
+    result: InferenceResult, save_path: str | Path | None = None, show: bool = True
+) -> None:
+    """Plot detections with masks, boxes, labels and the contamination index.
+
+    ``show=False`` only saves the figure (and closes it), so batch evaluation
+    does not render one inline figure per photo in a notebook.
+    """
     ratio = contamination_index(result)
     fig, ax = plt.subplots(figsize=(8, 8))
     ax.imshow(result.image)
@@ -97,12 +119,15 @@ def visualize(result: InferenceResult, save_path: str | Path | None = None) -> N
     ax.axis("off")
 
     colors = plt.cm.tab10(np.linspace(0, 1, 10))
+    # One RGBA layer for all instances (one full-size float layer per instance
+    # used to be allocated, ~40 MB each on a 1280 px photo).
+    overlay = np.zeros((*result.image.shape[:2], 4), dtype=np.float32)
+    for i in range(len(result.class_ids)):
+        overlay[result.masks[i]] = (*colors[i % len(colors)][:3], 0.45)
+    if len(result.class_ids):
+        ax.imshow(overlay)
     for i in range(len(result.class_ids)):
         color = colors[i % len(colors)]
-        mask = result.masks[i]
-        overlay = np.zeros((*mask.shape, 4))
-        overlay[mask] = (*color[:3], 0.45)
-        ax.imshow(overlay)
         x1, y1, x2, y2 = result.boxes[i]
         rect = plt.Rectangle((x1, y1), x2 - x1, y2 - y1, fill=False, edgecolor=color, linewidth=2)
         ax.add_patch(rect)
@@ -119,4 +144,7 @@ def visualize(result: InferenceResult, save_path: str | Path | None = None) -> N
     if save_path:
         fig.savefig(save_path, dpi=120, bbox_inches="tight")
         log.info("Saved visualization to %s", save_path)
-    plt.show()
+    if show:
+        plt.show()
+    else:
+        plt.close(fig)

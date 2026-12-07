@@ -16,3 +16,14 @@ def test_label_grid_writes_image(tmp_path):
         REPO / "test_images", tmp_path / "grid.jpg", REPO / "test_images" / "labels", n=6, tile=64
     )
     assert out.exists() and out.stat().st_size > 0
+
+
+def test_stats_include_png_images(tmp_path):
+    from PIL import Image
+
+    (tmp_path / "images").mkdir()
+    (tmp_path / "labels").mkdir()
+    Image.new("RGB", (10, 10)).save(tmp_path / "images" / "a.png")
+    (tmp_path / "labels" / "a.txt").write_text("1 0.1 0.1 0.6 0.1 0.6 0.6\n")
+    stats = label_size_stats(tmp_path / "images")
+    assert stats["plastic_bag"]["count"] == 1

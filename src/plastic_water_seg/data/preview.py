@@ -17,21 +17,25 @@ import numpy as np
 from PIL import Image
 
 from plastic_water_seg.config import CATEGORY_NAMES
+from plastic_water_seg.labels import parse_yolo_seg_line
 
 _COLORS = [(255, 51, 102), (51, 204, 102), (51, 153, 255)]  # RGB per class
 
 
+_IMG_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+
+
+def _list_images(images_dir: Path) -> list[Path]:
+    # Not just *.jpg: pws-boxes-to-seg copies source images as they are
+    # (often .png), and those would otherwise be invisible to the stats.
+    return sorted(p for p in images_dir.iterdir() if p.suffix.lower() in _IMG_EXTS)
+
+
 def _read_polygons(label_path: Path) -> list[tuple[int, np.ndarray]]:
-    polys = []
     if not label_path.exists():
-        return polys
-    for line in label_path.read_text().splitlines():
-        parts = line.split()
-        if len(parts) < 7:
-            continue
-        coords = np.array(parts[1:], dtype=np.float64).reshape(-1, 2)
-        polys.append((int(parts[0]), coords))
-    return polys
+        return []
+    parsed = (parse_yolo_seg_line(line) for line in label_path.read_text().splitlines())
+    return [p for p in parsed if p is not None]
 
 
 def _polygon_area(coords: np.ndarray) -> float:
@@ -58,7 +62,7 @@ def label_size_stats(
     images_dir = Path(images_dir)
     lbl = Path(labels_dir) if labels_dir else None
     sizes: dict[str, list[float]] = {n: [] for n in CATEGORY_NAMES}
-    for img in sorted(images_dir.glob("*.jpg")):
+    for img in _list_images(images_dir):
         for cid, coords in _read_polygons(_label_for(img, lbl)):
             if 0 <= cid < len(CATEGORY_NAMES):
                 sizes[CATEGORY_NAMES[cid]].append(100.0 * _polygon_area(coords))
@@ -85,16 +89,17 @@ def save_label_grid(
     """Save a grid of ``n`` random images with their label polygons drawn on."""
     images_dir = Path(images_dir)
     lbl = Path(labels_dir) if labels_dir else None
-    images = sorted(images_dir.glob("*.jpg"))
+    images = _list_images(images_dir)
     if not images:
-        raise FileNotFoundError(f"No .jpg images in {images_dir}")
+        raise FileNotFoundError(f"No images in {images_dir}")
     random.Random(seed).shuffle(images)
     images = images[:n]
     cols = min(6, len(images))
     rows = math.ceil(len(images) / cols)
     grid = np.full((rows * tile, cols * tile, 3), 255, dtype=np.uint8)
     for k, img_path in enumerate(images):
-        img = np.array(Image.open(img_path).convert("RGB").resize((tile, tile)))
+        with Image.open(img_path) as im:
+            img = np.array(im.convert("RGB").resize((tile, tile)))
         overlay = img.copy()
         for cid, coords in _read_polygons(_label_for(img_path, lbl)):
             pts = np.round(coords * tile).astype(np.int32)

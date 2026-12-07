@@ -63,3 +63,69 @@ def test_repo_split_file_covers_all_photos():
     assert len(splits) == 40
     assert set(splits.values()) == {"dev", "test"}
     assert sum(v == "dev" for v in splits.values()) == 15
+
+
+def _brute_force(gt_labels, result, iou_threshold=0.5):
+    """The original all-pairs, full-image matching, as a reference."""
+    from plastic_water_seg.config import CATEGORY_NAMES
+    from plastic_water_seg.eval.metrics import mask_iou
+
+    out = {}
+    for class_id, name in enumerate(CATEGORY_NAMES):
+        gts = [m for c, m in gt_labels if c == class_id]
+        preds = [i for i, c in enumerate(result.class_ids) if c == class_id]
+        pairs = sorted(
+            ((mask_iou(g, result.masks[p]), gi, p) for gi, g in enumerate(gts) for p in preds),
+            reverse=True,
+        )
+        used_g, used_p, ious = set(), set(), []
+        for iou, gi, p in pairs:
+            if iou >= iou_threshold and gi not in used_g and p not in used_p:
+                used_g.add(gi)
+                used_p.add(p)
+                ious.append(iou)
+        out[name] = (len(used_g), len(preds) - len(used_p), len(gts) - len(used_g), ious)
+    return out
+
+
+def test_fast_matching_equals_brute_force():
+    rng = np.random.default_rng(0)
+    shape = (120, 160)
+
+    def rand_mask():
+        m = np.zeros(shape, dtype=bool)
+        y, x = rng.integers(0, 100), rng.integers(0, 140)
+        m[y : y + rng.integers(1, 30), x : x + rng.integers(1, 30)] = True
+        return m
+
+    for _ in range(25):
+        gt = [(int(rng.integers(0, 3)), rand_mask()) for _ in range(rng.integers(0, 8))]
+        preds = [rand_mask() for _ in range(rng.integers(0, 10))]
+        classes = [int(rng.integers(0, 3)) for _ in preds]
+        # some predictions are shifted copies of GT so there are real matches
+        for c, m in gt[:3]:
+            preds.append(np.roll(m, int(rng.integers(-3, 4)), axis=1))
+            classes.append(c)
+        res = _result(np.array(preds).reshape(-1, *shape), classes)
+        fast = evaluate_predictions(gt, res, iou_threshold=0.3)
+        ref = _brute_force(gt, res, iou_threshold=0.3)
+        for name, m in fast.items():
+            tp, fp, fn, ious = ref[name]
+            assert (m.tp, m.fp, m.fn) == (tp, fp, fn)
+            assert np.allclose(sorted(m.matched_ious), sorted(ious))
+
+
+def test_malformed_label_lines_are_skipped(tmp_path):
+    from plastic_water_seg.eval.metrics import load_yolo_labels
+
+    f = tmp_path / "x.txt"
+    f.write_text(
+        "0 0.1 0.1 0.5 0.1 0.5 0.5\n"  # valid triangle
+        "1 0.5 0.5 0.2 0.2\n"  # detection box, not a polygon
+        "2 0.1 0.1 0.5 0.1 0.5\n"  # odd number of coordinates
+        "x 0.1 0.1 0.5 0.1 0.5 0.5\n"  # bad class id
+        "\n"
+    )
+    labels = load_yolo_labels(f, (100, 100))
+    assert [c for c, _ in labels] == [0]
+    assert labels[0][1].sum() > 0

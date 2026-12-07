@@ -50,6 +50,9 @@ packages = ["src/plastic_water_seg"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+markers = [
+    "integration: needs torch + ultralytics installed (skipped otherwise); no downloads",
+]
 
 [tool.ruff]
 line-length = 100

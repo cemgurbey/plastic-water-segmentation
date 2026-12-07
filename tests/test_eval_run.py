@@ -23,7 +23,8 @@ def test_evaluate_dir_on_dev_split(tmp_path):
     assert headline["agnostic_recall"] == 0.0
     for name in ("summary.csv", "metrics.csv", "metrics_agnostic.csv", "per_image.csv"):
         assert (tmp_path / name).exists()
-    rows = list(csv.DictReader((tmp_path / "per_image.csv").open()))
+    with (tmp_path / "per_image.csv").open() as f:
+        rows = list(csv.DictReader(f))
     assert sum(int(r["gt"]) for r in rows) == 140  # dev ground-truth instances
     json.dumps(headline)
 

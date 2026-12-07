@@ -21,6 +21,7 @@ Besides the strict per-class score, this module reports:
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -29,6 +30,9 @@ import numpy as np
 
 from plastic_water_seg.config import CATEGORY_NAMES
 from plastic_water_seg.eval.inference import InferenceResult
+from plastic_water_seg.labels import parse_yolo_seg_line
+
+log = logging.getLogger(__name__)
 
 
 def load_yolo_labels(
@@ -40,12 +44,13 @@ def load_yolo_labels(
     path = Path(label_path)
     if not path.exists():
         return labels
-    for line in path.read_text().splitlines():
-        parts = line.split()
-        if len(parts) < 7:  # class + at least 3 (x, y) points
+    for lineno, line in enumerate(path.read_text().splitlines(), 1):
+        parsed = parse_yolo_seg_line(line)
+        if parsed is None:
+            if line.strip():
+                log.warning("Skipping malformed label line %s:%d", path, lineno)
             continue
-        class_id = int(parts[0])
-        coords = np.array([float(v) for v in parts[1:]], dtype=np.float64).reshape(-1, 2)
+        class_id, coords = parsed
         coords[:, 0] *= w
         coords[:, 1] *= h
         mask = np.zeros((h, w), dtype=np.uint8)
@@ -59,6 +64,39 @@ def mask_iou(a: np.ndarray, b: np.ndarray) -> float:
     inter = np.logical_and(a, b).sum()
     union = np.logical_or(a, b).sum()
     return float(inter / union) if union else 0.0
+
+
+class _MaskInfo:
+    """A mask with its bounding box and area, computed once per mask."""
+
+    __slots__ = ("area", "box", "mask")
+
+    def __init__(self, mask: np.ndarray) -> None:
+        self.mask = np.asarray(mask, dtype=bool)
+        rows = np.flatnonzero(self.mask.any(axis=1))
+        cols = np.flatnonzero(self.mask.any(axis=0))
+        self.area = int(self.mask.sum())
+        self.box = (
+            (int(cols[0]), int(rows[0]), int(cols[-1]) + 1, int(rows[-1]) + 1)
+            if self.area
+            else None
+        )
+
+
+def _fast_iou(a: _MaskInfo, b: _MaskInfo) -> float:
+    """Same value as :func:`mask_iou`, but only touches the boxes' overlap.
+
+    Most GT/prediction pairs do not overlap at all; skipping them turns the
+    all-pairs matching from O(G*P*H*W) into roughly O((G+P)*H*W).
+    """
+    if a.box is None or b.box is None:
+        return 0.0
+    x1, y1 = max(a.box[0], b.box[0]), max(a.box[1], b.box[1])
+    x2, y2 = min(a.box[2], b.box[2]), min(a.box[3], b.box[3])
+    if x1 >= x2 or y1 >= y2:
+        return 0.0
+    inter = int(np.logical_and(a.mask[y1:y2, x1:x2], b.mask[y1:y2, x1:x2]).sum())
+    return inter / (a.area + b.area - inter)
 
 
 @dataclass
@@ -109,14 +147,18 @@ def evaluate_predictions(
         names = CATEGORY_NAMES
 
     per_class: dict[str, ClassMetrics] = {name: ClassMetrics() for name in names}
+    pred_info: dict[int, _MaskInfo] = {}
     for class_id, name in enumerate(names):
-        gt_masks = [m for cid, m in gt_labels if cid == class_id]
+        gt_masks = [_MaskInfo(m) for cid, m in gt_labels if cid == class_id]
         pred_idx = [i for i, cid in enumerate(pred_classes) if cid == class_id]
+        for pi in pred_idx:
+            if pi not in pred_info:
+                pred_info[pi] = _MaskInfo(result.masks[pi])
         # Greedy matching: best IoU pair first.
         pairs: list[tuple[float, int, int]] = []
         for gi, gm in enumerate(gt_masks):
             for pi in pred_idx:
-                pairs.append((mask_iou(gm, result.masks[pi]), gi, pi))
+                pairs.append((_fast_iou(gm, pred_info[pi]), gi, pi))
         pairs.sort(reverse=True)
         used_gt, used_pred = set(), set()
         for iou, gi, pi in pairs:
