@@ -125,7 +125,9 @@ class TrainConfig:
     # Most real objects are tiny (median ~0.2% of the frame); train large.
     imgsz: int = 1024
     batch: int = 8
-    device: str = "0"  # GPU id, "cpu", or "0,1" for multi-GPU
+    # None lets Ultralytics pick (first GPU, else CPU). The old "0" default
+    # crashed the CPU quickstart; pass "0", "0,1" or "cpu" to force a choice.
+    device: str | None = None
     project: str = "logs"
     name: str = "yolo11m-seg"
     exist_ok: bool = True
